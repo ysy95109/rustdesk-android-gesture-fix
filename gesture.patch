@@ -1,0 +1,266 @@
+diff --git a/flutter/lib/common/widgets/gestures.dart b/flutter/lib/common/widgets/gestures.dart
+index 0501ca4..ed2b234 100644
+--- a/flutter/lib/common/widgets/gestures.dart
++++ b/flutter/lib/common/widgets/gestures.dart
+@@ -38,18 +38,28 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
+   GestureDragEndCallback? onThreeFingerVerticalDragEnd;
+ 
+   var _currentState = GestureState.none;
+-  Timer? _debounceTimer;
++  Timer? _releaseTimer;
++  int _releasedCount = 0;
++
++  void _clearReleaseGuard() {
++    _releaseTimer?.cancel();
++    _releaseTimer = null;
++    _releasedCount = 0;
++  }
+ 
+   void _init() {
+     debugPrint("CustomTouchGestureRecognizer init");
+     // onStart = (d) {};
+     onUpdate = (d) {
+-      _debounceTimer?.cancel();
++      // A partial lift can produce brief accidental pans. Ignore them without
++      // extending the deadline or forwarding them to the ended gesture.
++      if (d.pointerCount < _releasedCount) return;
++      if (_releasedCount != 0) _clearReleaseGuard();
+       if (d.pointerCount == 1 && _currentState != GestureState.oneFingerPan) {
+-        onOneFingerStartDebounce(d);
++        _startPan(d);
+       } else if (d.pointerCount == 2 &&
+           _currentState != GestureState.twoFingerScale) {
+-        onTwoFingerStartDebounce(d);
++        _startScale(d);
+       } else if (d.pointerCount == 3 &&
+           _currentState != GestureState.threeFingerVerticalDrag) {
+         _currentState = GestureState.threeFingerVerticalDrag;
+@@ -84,9 +94,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
+     };
+     onEnd = (d) {
+       debugPrint("ScaleGestureRecognizer onEnd");
+-      _debounceTimer?.cancel();
+-      // end
+-      switch (_currentState) {
++      final ended = _currentState;
++      _currentState = GestureState.none;
++      if (d.pointerCount == 0) _clearReleaseGuard();
++      switch (ended) {
+         case GestureState.oneFingerPan:
+           debugPrint("OneFingerState.pan onEnd");
+           if (onOneFingerPanEnd != null) {
+@@ -99,9 +110,6 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
+             onTwoFingerScaleEnd!(d);
+           }
+           if (isSpecialHoldDragActive) {
+-            // If we are in special drag mode, we need to reset the state.
+-            // Otherwise, the next `onTwoFingerScaleUpdate()` will handle a wrong `focalPoint`.
+-            _currentState = GestureState.none;
+             return;
+           }
+           break;
+@@ -114,52 +122,38 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
+         default:
+           break;
+       }
+-      _debounceTimer = Timer(Duration(milliseconds: 200), () {
+-        _currentState = GestureState.none;
+-      });
++      if (d.pointerCount > 0 &&
++          (ended == GestureState.twoFingerScale ||
++              ended == GestureState.threeFingerVerticalDrag)) {
++        _releasedCount = ended == GestureState.twoFingerScale ? 2 : 3;
++        _releaseTimer =
++            Timer(const Duration(milliseconds: 200), _clearReleaseGuard);
++      }
+     };
+   }
+ 
+-  // FIXME: This debounce logic is not working properly.
+-  // If we move our finger very fast, we won't be able to detect the "oneFingerPan" event sometimes.
+-  void onOneFingerStartDebounce(ScaleUpdateDetails d) {
+-    start(ScaleUpdateDetails d) {
+-      _currentState = GestureState.oneFingerPan;
+-      if (onOneFingerPanStart != null) {
+-        onOneFingerPanStart!(DragStartDetails(
+-            localPosition: d.localFocalPoint, globalPosition: d.focalPoint));
+-      }
+-    }
++  void _startPan(ScaleUpdateDetails d) {
++    _currentState = GestureState.oneFingerPan;
++    onOneFingerPanStart?.call(DragStartDetails(
++        localPosition: d.localFocalPoint, globalPosition: d.focalPoint));
++  }
+ 
+-    if (_currentState != GestureState.none) {
+-      _debounceTimer = Timer(Duration(milliseconds: 200), () {
+-        start(d);
+-        debugPrint("debounce start oneFingerPan");
+-      });
+-    } else {
+-      start(d);
+-      debugPrint("start oneFingerPan");
+-    }
++  void _startScale(ScaleUpdateDetails d) {
++    _currentState = GestureState.twoFingerScale;
++    onTwoFingerScaleStart?.call(ScaleStartDetails(
++        localFocalPoint: d.localFocalPoint, focalPoint: d.focalPoint));
+   }
+ 
+-  void onTwoFingerStartDebounce(ScaleUpdateDetails d) {
+-    start(ScaleUpdateDetails d) {
+-      _currentState = GestureState.twoFingerScale;
+-      if (onTwoFingerScaleStart != null) {
+-        onTwoFingerScaleStart!(ScaleStartDetails(
+-            localFocalPoint: d.localFocalPoint, focalPoint: d.focalPoint));
+-      }
+-    }
++  @override
++  void didStopTrackingLastPointer(int pointer) {
++    super.didStopTrackingLastPointer(pointer);
++    _clearReleaseGuard();
++  }
+ 
+-    if (_currentState == GestureState.threeFingerVerticalDrag) {
+-      _debounceTimer = Timer(Duration(milliseconds: 200), () {
+-        start(d);
+-        debugPrint("debounce start twoFingerScale");
+-      });
+-    } else {
+-      start(d);
+-      debugPrint("start twoFingerScale");
+-    }
++  @override
++  void dispose() {
++    _clearReleaseGuard();
++    super.dispose();
+   }
+ 
+   DragUpdateDetails _getDragUpdateDetails(ScaleUpdateDetails d) =>
+@@ -174,6 +168,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
+   @override
+   void rejectGesture(int pointer) {
+     super.rejectGesture(pointer);
++    _clearReleaseGuard();
+     switch (_currentState) {
+       case GestureState.oneFingerPan:
+         if (onOneFingerPanCancel != null) {
+diff --git a/flutter/test/gesture_transition_test.dart b/flutter/test/gesture_transition_test.dart
+new file mode 100644
+index 0000000..2bfcbc1
+--- /dev/null
++++ b/flutter/test/gesture_transition_test.dart
+@@ -0,0 +1,113 @@
++import 'package:flutter/widgets.dart';
++import 'package:flutter_hbb/common/widgets/gestures.dart';
++import 'package:flutter_hbb/common/widgets/remote_input.dart';
++import 'package:flutter_test/flutter_test.dart';
++
++void main() {
++  late CustomTouchGestureRecognizer r;
++  late List<String> events;
++  void move(int n) => r.onUpdate!(ScaleUpdateDetails(pointerCount: n));
++  void end(int n) => r.onEnd!(ScaleEndDetails(pointerCount: n));
++
++  setUp(() {
++    events = [];
++    r = CustomTouchGestureRecognizer();
++    r.onOneFingerPanStart = (_) => events.add('pan');
++    r.onOneFingerPanUpdate = (_) => events.add('move');
++    r.onTwoFingerScaleStart = (_) => events.add('scale');
++    r.onTwoFingerScaleUpdate = (_) => events.add('zoom');
++    r.onTwoFingerScaleEnd = (_) => events.add('end');
++    r.onThreeFingerVerticalDragStart = (_) => events.add('three');
++  });
++
++  tearDown(() {
++    isSpecialHoldDragActive = false;
++    r.dispose();
++  });
++
++  testWidgets('continuous motion cannot extend pinch release', (tester) async {
++    move(2);
++    end(1);
++    for (int i = 0; i < 20; i++) {
++      move(1);
++      await tester.pump(const Duration(milliseconds: 10));
++    }
++    move(1);
++    move(1);
++    end(0);
++    await tester.pump(const Duration(milliseconds: 250));
++    expect(events, ['scale', 'zoom', 'end', 'pan', 'move', 'move']);
++  });
++
++  testWidgets('three to two recovers and a fresh touch starts immediately',
++      (tester) async {
++    move(3);
++    end(2);
++    for (int i = 0; i < 15; i++) {
++      move(2);
++      await tester.pump(const Duration(milliseconds: 16));
++    }
++    end(0);
++    move(1);
++    end(0);
++    await tester.pump(const Duration(milliseconds: 250));
++    expect(events, ['three', 'scale', 'zoom', 'zoom', 'end', 'pan', 'move']);
++  });
++
++  testWidgets('a resumed pinch cancels the previous reset', (tester) async {
++    move(2);
++    end(1);
++    move(1);
++    move(2);
++    await tester.pump(const Duration(milliseconds: 300));
++    move(2);
++    end(0);
++    await tester.pump(const Duration(milliseconds: 250));
++    expect(events, ['scale', 'zoom', 'end', 'scale', 'zoom', 'zoom', 'end']);
++  });
++
++  testWidgets('virtual button hold bypasses the release delay', (tester) async {
++    isSpecialHoldDragActive = true;
++    move(2);
++    end(1);
++    move(1);
++    end(0);
++    await tester.pump(const Duration(milliseconds: 250));
++    expect(events, ['scale', 'zoom', 'end', 'pan', 'move']);
++  });
++
++  testWidgets('Flutter pointer stream recovers after pinch and cancellation',
++      (tester) async {
++    await tester.pumpWidget(RawGestureDetector(
++      behavior: HitTestBehavior.opaque,
++      gestures: {
++        CustomTouchGestureRecognizer:
++            GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
++                () => CustomTouchGestureRecognizer(), (instance) {
++          instance.onOneFingerPanStart = (_) => events.add('pan');
++          instance.onTwoFingerScaleStart = (_) => events.add('scale');
++          instance.onTwoFingerScaleEnd = (_) => events.add('end');
++        }),
++      },
++    ));
++    for (var cycle = 0; cycle < 50; cycle++) {
++      events.clear();
++      final a = await tester.startGesture(const Offset(100, 100));
++      final b = await tester.startGesture(const Offset(200, 100));
++      await b.moveBy(const Offset(70, 0));
++      await b.moveBy(const Offset(10, 0));
++      await b.up();
++      for (int i = 0; i < 25; i++) {
++        await a.moveBy(const Offset(3, 0));
++        await tester.pump(const Duration(milliseconds: 12));
++      }
++      await a.cancel();
++      final c = await tester.startGesture(const Offset(120, 120));
++      await c.moveBy(const Offset(50, 0));
++      await c.moveBy(const Offset(10, 0));
++      await c.up();
++      await tester.pump(const Duration(milliseconds: 250));
++      expect(events, ['scale', 'end', 'pan', 'pan'], reason: 'cycle $cycle');
++    }
++  });
++}

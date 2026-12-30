@@ -1,0 +1,11 @@
+name: Check hosted Linux runner
+on:
+  push:
+    branches: [diagnostic/runner-check]
+permissions: {}
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 1
+    steps:
+      - run: uname -sm

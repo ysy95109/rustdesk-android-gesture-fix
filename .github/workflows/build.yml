@@ -169,9 +169,9 @@ jobs:
       run: |-
         git apply --check local-fix/gesture.patch
         git apply local-fix/gesture.patch
-        sed -i 's/applicationId "com.carriez.flutter_hbb"/applicationId "com.carriez.flutter_hbb.gesturefix2"/' flutter/android/app/build.gradle
-        sed -i 's/android:label="RustDesk"/android:label="RustDesk Gesture Fix 2"/' flutter/android/app/src/main/AndroidManifest.xml
-        grep -F 'applicationId "com.carriez.flutter_hbb.gesturefix2"' flutter/android/app/build.gradle
+        sed -i 's/applicationId "com.carriez.flutter_hbb"/applicationId "com.carriez.flutter_hbb.gesturefix3"/' flutter/android/app/build.gradle
+        sed -i 's/android:label="RustDesk"/android:label="RustDesk Gesture Fix 3"/' flutter/android/app/src/main/AndroidManifest.xml
+        grep -F 'applicationId "com.carriez.flutter_hbb.gesturefix3"' flutter/android/app/build.gradle
     - name: Check JNI natives are in ffi.FFI
       shell: bash
       run: |
@@ -245,7 +245,7 @@ jobs:
         path: ./
     - name: Run gesture regression tests
       working-directory: flutter
-      run: flutter test --no-pub test/gesture_transition_test.dart test/android_touch_guard_test.dart
+      run: flutter test --no-pub test/android_accessibility_input_test.dart
     - name: Install Rust toolchain
       uses: dtolnay/rust-toolchain@e97e2d8cc328f1b50210efc529dca0028893a2d9
       with:
@@ -340,14 +340,14 @@ jobs:
       run: |-
         tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
         cd signed-apk
-        mv rustdesk-1.5.5-aarch64.apk RustDesk-Gesture-Fix-2-1.5.5-arm64.apk
+        mv rustdesk-1.5.5-aarch64.apk RustDesk-Gesture-Fix-3-1.5.5-arm64.apk
         "$tools/apksigner" verify --print-certs *.apk
         "$tools/aapt" dump badging *.apk > "$RUNNER_TEMP/badging.txt"
-        grep -F "package: name='com.carriez.flutter_hbb.gesturefix2'" "$RUNNER_TEMP/badging.txt"
+        grep -F "package: name='com.carriez.flutter_hbb.gesturefix3'" "$RUNNER_TEMP/badging.txt"
         sha256sum *.apk | tee SHA256SUMS
     - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a
       with:
-        name: RustDesk-Gesture-Fix-2-1.5.5-arm64
+        name: RustDesk-Gesture-Fix-3-1.5.5-arm64
         path: signed-apk/
         if-no-files-found: error
         retention-days: 7

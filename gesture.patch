@@ -1,505 +1,106 @@
-diff --git a/flutter/lib/common/widgets/android_touch_guard.dart b/flutter/lib/common/widgets/android_touch_guard.dart
-new file mode 100644
-index 0000000..c2ef059
---- /dev/null
-+++ b/flutter/lib/common/widgets/android_touch_guard.dart
-@@ -0,0 +1,82 @@
-+import 'package:flutter/gestures.dart';
-+import 'package:flutter/widgets.dart';
-+
-+// AndroidTouchProcessor supplies the Android pointer ID in PointerEvent.device.
-+// A contact size of 1 is valid on a physical screen. Do not replay the event.
-+class AndroidTouchGuard extends StatefulWidget {
-+  const AndroidTouchGuard({required this.child, super.key});
-+  final Widget child;
-+
-+  @override
-+  State<AndroidTouchGuard> createState() => _AndroidTouchGuardState();
-+}
-+
-+final _counts = ValueNotifier<String>('T0 S0 R0');
-+final _motionCount = ValueNotifier<int>(0);
-+
-+void recordMotionCount(int count) => _motionCount.value = count;
-+
-+class _AndroidTouchGuardState extends State<AndroidTouchGuard> {
-+  final Map<int, int> _contacts = {};
-+  int _fullSize = 0;
-+  int _recovered = 0;
-+
-+  void _report() {
-+    _counts.value = 'T${_contacts.length} S$_fullSize R$_recovered';
-+  }
-+
-+  void _down(PointerDownEvent event) {
-+    if (event.kind != PointerDeviceKind.touch) return;
-+    if (event.size == 1) _fullSize++;
-+    final old = _contacts[event.device];
-+    _contacts[event.device] = event.pointer;
-+    if (old != null && old != event.pointer) {
-+      // An Android contact ID cannot be held by two live fingers. An up
-+      // or cancel was missed. Cancel only the abandoned Flutter contact.
-+      _recovered++;
-+      GestureBinding.instance.cancelPointer(old);
-+    }
-+    _report();
-+  }
-+
-+  void _end(PointerEvent event) {
-+    // A synthetic cancel need not carry the original device ID.
-+    _contacts.removeWhere((_, id) => id == event.pointer);
-+    _report();
-+  }
-+
-+  @override
-+  Widget build(BuildContext context) => Listener(
-+        onPointerDown: _down,
-+        onPointerUp: _end,
-+        onPointerCancel: _end,
-+        child: widget.child,
-+      );
-+}
-+
-+// Only local counters are displayed. Do not store positions or remote content.
-+class AndroidTouchCounts extends StatelessWidget {
-+  const AndroidTouchCounts({super.key});
-+
-+  @override
-+  Widget build(BuildContext context) => IgnorePointer(
-+        child: ExcludeSemantics(
-+          child: ValueListenableBuilder<String>(
-+            valueListenable: _counts,
-+            builder: (_, value, __) => ValueListenableBuilder<int>(
-+              valueListenable: _motionCount,
-+              builder: (_, count, __) => Text(
-+                '$value G$count',
-+                textDirection: TextDirection.ltr,
-+                style: const TextStyle(
-+                  inherit: false,
-+                  fontSize: 11,
-+                  backgroundColor: Color(0x99000000),
-+                  color: Color(0xFFFFFFFF),
-+                ),
-+              ),
-+            ),
-+          ),
-+        ),
-+      );
-+}
-diff --git a/flutter/lib/common/widgets/gestures.dart b/flutter/lib/common/widgets/gestures.dart
-index 0501ca4..46098b5 100644
---- a/flutter/lib/common/widgets/gestures.dart
-+++ b/flutter/lib/common/widgets/gestures.dart
-@@ -21,6 +21,8 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
-     _init();
+diff --git a/flutter/lib/common.dart b/flutter/lib/common.dart
+index ec7ab98..1cd80c1 100644
+--- a/flutter/lib/common.dart
++++ b/flutter/lib/common.dart
+@@ -1468,21 +1468,22 @@ String readableFileSize(double size) {
    }
+ }
  
-+  ValueChanged<int>? onMotionCount;
+-/// Flutter can't not catch PointerMoveEvent when size is 1
+-/// This will happen in Android AccessibilityService Input
+-/// android can't init dispatching size yet ,see: https://stackoverflow.com/questions/59960451/android-accessibility-dispatchgesture-is-it-possible-to-specify-pressure-for-a
+-/// use this temporary solution until flutter or android fixes the bug
++/// Android MotionEventInjector sends unknown-tool events with size 1.
++/// Real fingers can also reach size 1 and must not be replayed as a second touch.
+ class AccessibilityListener extends StatelessWidget {
+   final Widget? child;
+   static final offset = 100;
+ 
+   AccessibilityListener({this.child});
+ 
++  static bool _needsTouchReplay(PointerEvent event) =>
++      event.kind == PointerDeviceKind.unknown && event.size == 1;
 +
-   // oneFingerPan
-   GestureDragStartCallback? onOneFingerPanStart;
-   GestureDragUpdateCallback? onOneFingerPanUpdate;
-@@ -38,18 +40,29 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
-   GestureDragEndCallback? onThreeFingerVerticalDragEnd;
- 
-   var _currentState = GestureState.none;
--  Timer? _debounceTimer;
-+  Timer? _releaseTimer;
-+  int _releasedCount = 0;
-+
-+  void _clearReleaseGuard() {
-+    _releaseTimer?.cancel();
-+    _releaseTimer = null;
-+    _releasedCount = 0;
-+  }
- 
-   void _init() {
-     debugPrint("CustomTouchGestureRecognizer init");
-     // onStart = (d) {};
-     onUpdate = (d) {
--      _debounceTimer?.cancel();
-+      onMotionCount?.call(d.pointerCount);
-+      // A partial lift can produce brief accidental pans. Ignore them without
-+      // extending the deadline or forwarding them to the ended gesture.
-+      if (d.pointerCount < _releasedCount) return;
-+      if (_releasedCount != 0) _clearReleaseGuard();
-       if (d.pointerCount == 1 && _currentState != GestureState.oneFingerPan) {
--        onOneFingerStartDebounce(d);
-+        _startPan(d);
-       } else if (d.pointerCount == 2 &&
-           _currentState != GestureState.twoFingerScale) {
--        onTwoFingerStartDebounce(d);
-+        _startScale(d);
-       } else if (d.pointerCount == 3 &&
-           _currentState != GestureState.threeFingerVerticalDrag) {
-         _currentState = GestureState.threeFingerVerticalDrag;
-@@ -84,9 +97,10 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
-     };
-     onEnd = (d) {
-       debugPrint("ScaleGestureRecognizer onEnd");
--      _debounceTimer?.cancel();
--      // end
--      switch (_currentState) {
-+      final ended = _currentState;
-+      _currentState = GestureState.none;
-+      if (d.pointerCount == 0) _clearReleaseGuard();
-+      switch (ended) {
-         case GestureState.oneFingerPan:
-           debugPrint("OneFingerState.pan onEnd");
-           if (onOneFingerPanEnd != null) {
-@@ -99,9 +113,6 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
-             onTwoFingerScaleEnd!(d);
-           }
-           if (isSpecialHoldDragActive) {
--            // If we are in special drag mode, we need to reset the state.
--            // Otherwise, the next `onTwoFingerScaleUpdate()` will handle a wrong `focalPoint`.
--            _currentState = GestureState.none;
-             return;
-           }
-           break;
-@@ -114,52 +125,38 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
-         default:
-           break;
-       }
--      _debounceTimer = Timer(Duration(milliseconds: 200), () {
--        _currentState = GestureState.none;
--      });
-+      if (d.pointerCount > 0 &&
-+          (ended == GestureState.twoFingerScale ||
-+              ended == GestureState.threeFingerVerticalDrag)) {
-+        _releasedCount = ended == GestureState.twoFingerScale ? 2 : 3;
-+        _releaseTimer =
-+            Timer(const Duration(milliseconds: 200), _clearReleaseGuard);
-+      }
-     };
-   }
- 
--  // FIXME: This debounce logic is not working properly.
--  // If we move our finger very fast, we won't be able to detect the "oneFingerPan" event sometimes.
--  void onOneFingerStartDebounce(ScaleUpdateDetails d) {
--    start(ScaleUpdateDetails d) {
--      _currentState = GestureState.oneFingerPan;
--      if (onOneFingerPanStart != null) {
--        onOneFingerPanStart!(DragStartDetails(
--            localPosition: d.localFocalPoint, globalPosition: d.focalPoint));
--      }
--    }
-+  void _startPan(ScaleUpdateDetails d) {
-+    _currentState = GestureState.oneFingerPan;
-+    onOneFingerPanStart?.call(DragStartDetails(
-+        localPosition: d.localFocalPoint, globalPosition: d.focalPoint));
-+  }
- 
--    if (_currentState != GestureState.none) {
--      _debounceTimer = Timer(Duration(milliseconds: 200), () {
--        start(d);
--        debugPrint("debounce start oneFingerPan");
--      });
--    } else {
--      start(d);
--      debugPrint("start oneFingerPan");
--    }
-+  void _startScale(ScaleUpdateDetails d) {
-+    _currentState = GestureState.twoFingerScale;
-+    onTwoFingerScaleStart?.call(ScaleStartDetails(
-+        localFocalPoint: d.localFocalPoint, focalPoint: d.focalPoint));
-   }
- 
--  void onTwoFingerStartDebounce(ScaleUpdateDetails d) {
--    start(ScaleUpdateDetails d) {
--      _currentState = GestureState.twoFingerScale;
--      if (onTwoFingerScaleStart != null) {
--        onTwoFingerScaleStart!(ScaleStartDetails(
--            localFocalPoint: d.localFocalPoint, focalPoint: d.focalPoint));
--      }
--    }
-+  @override
-+  void didStopTrackingLastPointer(int pointer) {
-+    super.didStopTrackingLastPointer(pointer);
-+    _clearReleaseGuard();
-+  }
- 
--    if (_currentState == GestureState.threeFingerVerticalDrag) {
--      _debounceTimer = Timer(Duration(milliseconds: 200), () {
--        start(d);
--        debugPrint("debounce start twoFingerScale");
--      });
--    } else {
--      start(d);
--      debugPrint("start twoFingerScale");
--    }
-+  @override
-+  void dispose() {
-+    _clearReleaseGuard();
-+    super.dispose();
-   }
- 
-   DragUpdateDetails _getDragUpdateDetails(ScaleUpdateDetails d) =>
-@@ -174,6 +171,7 @@ class CustomTouchGestureRecognizer extends ScaleGestureRecognizer {
-   @override
-   void rejectGesture(int pointer) {
-     super.rejectGesture(pointer);
-+    _clearReleaseGuard();
-     switch (_currentState) {
-       case GestureState.oneFingerPan:
-         if (onOneFingerPanCancel != null) {
-diff --git a/flutter/lib/common/widgets/remote_input.dart b/flutter/lib/common/widgets/remote_input.dart
-index 1e2daac..2098ee8 100644
---- a/flutter/lib/common/widgets/remote_input.dart
-+++ b/flutter/lib/common/widgets/remote_input.dart
-@@ -11,6 +11,7 @@ import 'package:flutter_hbb/consts.dart';
- import 'package:flutter_hbb/models/model.dart';
- import 'package:flutter_hbb/models/input_model.dart';
- 
-+import './android_touch_guard.dart';
- import './gestures.dart';
- 
- class RawKeyFocusScope extends StatelessWidget {
-@@ -119,10 +120,18 @@ class _RawTouchGestureDetectorRegionState
- 
    @override
    Widget build(BuildContext context) {
--    return RawGestureDetector(
-+    final detector = RawGestureDetector(
-       child: widget.child,
-       gestures: makeGestures(context),
-     );
-+    if (!isAndroid || widget.isCamera) return detector;
-+    return Stack(
-+      fit: StackFit.passthrough,
-+      children: [
-+        detector,
-+        const Positioned(top: 4, left: 4, child: AndroidTouchCounts()),
-+      ],
-+    );
-   }
- 
-   bool isNotTouchBasedDevice() {
-@@ -576,6 +585,7 @@ class _RawTouchGestureDetectorRegionState
-       CustomTouchGestureRecognizer:
-           GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
-               () => CustomTouchGestureRecognizer(), (instance) {
-+        instance.onMotionCount = isAndroid ? recordMotionCount : null;
-         instance.onOneFingerPanStart =
-             (DragStartDetails d) => onOneFingerPanStart(context, d);
-         instance
-diff --git a/flutter/lib/main.dart b/flutter/lib/main.dart
-index 09250a8..4bcc3a7 100644
---- a/flutter/lib/main.dart
-+++ b/flutter/lib/main.dart
-@@ -6,6 +6,7 @@ import 'package:bot_toast/bot_toast.dart';
- import 'package:desktop_multi_window/desktop_multi_window.dart';
- import 'package:flutter/material.dart';
- import 'package:flutter/services.dart';
-+import 'package:flutter_hbb/common/widgets/android_touch_guard.dart';
- import 'package:flutter_hbb/common/widgets/overlay.dart';
- import 'package:flutter_hbb/desktop/pages/desktop_tab_page.dart';
- import 'package:flutter_hbb/desktop/pages/install_page.dart';
-@@ -517,7 +518,7 @@ class _AppState extends State<App> with WidgetsBindingObserver {
-             BotToastNavigatorObserver(),
-           ],
-           builder: isAndroid
--              ? (context, child) => AccessibilityListener(
-+              ? (context, child) => AndroidTouchGuard(
-                     child: MediaQuery(
-                       data: MediaQuery.of(context).copyWith(
-                         textScaler: TextScaler.linear(1.0),
-diff --git a/flutter/test/android_touch_guard_test.dart b/flutter/test/android_touch_guard_test.dart
+     return Listener(
+         onPointerDown: (evt) {
+-          if (evt.size == 1) {
++          if (_needsTouchReplay(evt)) {
+             GestureBinding.instance.handlePointerEvent(PointerAddedEvent(
+                 pointer: evt.pointer + offset, position: evt.position));
+             GestureBinding.instance.handlePointerEvent(PointerDownEvent(
+@@ -1492,7 +1493,7 @@ class AccessibilityListener extends StatelessWidget {
+           }
+         },
+         onPointerUp: (evt) {
+-          if (evt.size == 1) {
++          if (_needsTouchReplay(evt)) {
+             GestureBinding.instance.handlePointerEvent(PointerUpEvent(
+                 pointer: evt.pointer + offset,
+                 size: 0.1,
+@@ -1502,7 +1503,7 @@ class AccessibilityListener extends StatelessWidget {
+           }
+         },
+         onPointerMove: (evt) {
+-          if (evt.size == 1) {
++          if (_needsTouchReplay(evt)) {
+             GestureBinding.instance.handlePointerEvent(PointerMoveEvent(
+                 pointer: evt.pointer + offset,
+                 size: 0.1,
+diff --git a/flutter/test/android_accessibility_input_test.dart b/flutter/test/android_accessibility_input_test.dart
 new file mode 100644
-index 0000000..a5c184f
+index 0000000..543a02f
 --- /dev/null
-+++ b/flutter/test/android_touch_guard_test.dart
-@@ -0,0 +1,74 @@
++++ b/flutter/test/android_accessibility_input_test.dart
+@@ -0,0 +1,50 @@
 +import 'package:flutter/gestures.dart';
 +import 'package:flutter/widgets.dart';
-+import 'package:flutter_hbb/common/widgets/android_touch_guard.dart';
-+import 'package:flutter_hbb/common/widgets/gestures.dart';
++import 'package:flutter_hbb/common.dart' show AccessibilityListener;
 +import 'package:flutter_test/flutter_test.dart';
 +
 +void main() {
++  final active = <int>{};
++  final moves = <PointerDeviceKind>[];
++
++  Future<void> mount(WidgetTester tester) async {
++    active.clear();
++    moves.clear();
++    await tester.pumpWidget(AccessibilityListener(
++      child: Listener(
++        behavior: HitTestBehavior.opaque,
++        onPointerDown: (e) => active.add(e.pointer),
++        onPointerMove: (e) => moves.add(e.kind),
++        onPointerUp: (e) => active.remove(e.pointer),
++        onPointerCancel: (e) => active.remove(e.pointer),
++      ),
++    ));
++  }
++
 +  for (final cancel in [false, true]) {
-+    testWidgets('no phantom after size change, cancel=$cancel', (tester) async {
-+      final contacts = <int>{};
-+      final pans = <int>[];
-+      await tester.pumpWidget(AndroidTouchGuard(
-+        child: Listener(
-+          behavior: HitTestBehavior.opaque,
-+          onPointerDown: (e) => contacts.add(e.pointer),
-+          onPointerUp: (e) => contacts.remove(e.pointer),
-+          onPointerCancel: (e) => contacts.remove(e.pointer),
-+          child: RawGestureDetector(
-+            behavior: HitTestBehavior.opaque,
-+            gestures: {
-+              CustomTouchGestureRecognizer:
-+                  GestureRecognizerFactoryWithHandlers<
-+                          CustomTouchGestureRecognizer>(
-+                      () => CustomTouchGestureRecognizer(), (r) {
-+                r.onOneFingerPanUpdate = (_) => pans.add(contacts.length);
-+              }),
-+            },
-+          ),
-+        ),
-+      ));
-+      for (var i = 1; i < 51; i++) {
-+        final p = TestPointer(i);
-+        await tester
-+            .sendEventToBinding(p.down(const Offset(60, 60)).copyWith(size: 1));
-+        await tester.sendEventToBinding(
-+            p.move(const Offset(140, 60)).copyWith(size: .2));
-+        await tester.sendEventToBinding(
-+            p.move(const Offset(150, 60)).copyWith(size: .2));
-+        await tester.sendEventToBinding(
-+            cancel ? p.cancel() : p.up().copyWith(size: .2));
-+        await tester.pump();
-+        expect(contacts, isEmpty, reason: 'Lift $i left a pointer down');
-+        expect(pans, isNotEmpty);
-+        expect(pans, everyElement(1));
-+        pans.clear();
-+      }
++    testWidgets('size-1 finger leaves no extra contact, cancel=$cancel',
++        (tester) async {
++      await mount(tester);
++      final p = TestPointer(1);
++      await tester.sendEventToBinding(p.down(Offset.zero).copyWith(size: 1));
++      await tester
++          .sendEventToBinding(p.move(const Offset(40, 40)).copyWith(size: 1));
++      await tester
++          .sendEventToBinding(cancel ? p.cancel() : p.up().copyWith(size: .2));
++      expect(active, isEmpty);
++      expect(moves, [PointerDeviceKind.touch]);
 +    });
 +  }
 +
-+  testWidgets('only cancel an abandoned contact when Android reuses its ID',
++  testWidgets('Android accessibility input still supplies a touch move',
 +      (tester) async {
-+    final active = <int>{};
-+    await tester.pumpWidget(AndroidTouchGuard(
-+        child: Listener(
-+      behavior: HitTestBehavior.opaque,
-+      onPointerDown: (e) => active.add(e.pointer),
-+      onPointerCancel: (e) => active.remove(e.pointer),
-+      onPointerUp: (e) => active.remove(e.pointer),
-+    )));
-+    final first = TestPointer(5, PointerDeviceKind.touch, 0);
-+    final other = TestPointer(6, PointerDeviceKind.touch, 1);
-+    final next = TestPointer(7, PointerDeviceKind.touch, 0);
-+    await tester.sendEventToBinding(first.down(const Offset(10, 10)));
-+    await tester.sendEventToBinding(other.down(const Offset(80, 80)));
-+    await tester.pump();
-+    expect(active, {5, 6});
-+    await tester.sendEventToBinding(next.down(const Offset(60, 60)));
-+    await tester.pump();
-+    expect(active, {6, 7});
-+    await tester.sendEventToBinding(other.up());
-+    await tester.sendEventToBinding(next.up());
++    await mount(tester);
++    final p = TestPointer(1, PointerDeviceKind.unknown);
++    await tester.sendEventToBinding(p.down(Offset.zero).copyWith(size: 1));
++    await tester
++        .sendEventToBinding(p.move(const Offset(40, 40)).copyWith(size: 1));
++    await tester.sendEventToBinding(p.up().copyWith(size: 1));
 +    expect(active, isEmpty);
-+  });
-+}
-diff --git a/flutter/test/gesture_transition_test.dart b/flutter/test/gesture_transition_test.dart
-new file mode 100644
-index 0000000..2bfcbc1
---- /dev/null
-+++ b/flutter/test/gesture_transition_test.dart
-@@ -0,0 +1,113 @@
-+import 'package:flutter/widgets.dart';
-+import 'package:flutter_hbb/common/widgets/gestures.dart';
-+import 'package:flutter_hbb/common/widgets/remote_input.dart';
-+import 'package:flutter_test/flutter_test.dart';
-+
-+void main() {
-+  late CustomTouchGestureRecognizer r;
-+  late List<String> events;
-+  void move(int n) => r.onUpdate!(ScaleUpdateDetails(pointerCount: n));
-+  void end(int n) => r.onEnd!(ScaleEndDetails(pointerCount: n));
-+
-+  setUp(() {
-+    events = [];
-+    r = CustomTouchGestureRecognizer();
-+    r.onOneFingerPanStart = (_) => events.add('pan');
-+    r.onOneFingerPanUpdate = (_) => events.add('move');
-+    r.onTwoFingerScaleStart = (_) => events.add('scale');
-+    r.onTwoFingerScaleUpdate = (_) => events.add('zoom');
-+    r.onTwoFingerScaleEnd = (_) => events.add('end');
-+    r.onThreeFingerVerticalDragStart = (_) => events.add('three');
-+  });
-+
-+  tearDown(() {
-+    isSpecialHoldDragActive = false;
-+    r.dispose();
-+  });
-+
-+  testWidgets('continuous motion cannot extend pinch release', (tester) async {
-+    move(2);
-+    end(1);
-+    for (int i = 0; i < 20; i++) {
-+      move(1);
-+      await tester.pump(const Duration(milliseconds: 10));
-+    }
-+    move(1);
-+    move(1);
-+    end(0);
-+    await tester.pump(const Duration(milliseconds: 250));
-+    expect(events, ['scale', 'zoom', 'end', 'pan', 'move', 'move']);
-+  });
-+
-+  testWidgets('three to two recovers and a fresh touch starts immediately',
-+      (tester) async {
-+    move(3);
-+    end(2);
-+    for (int i = 0; i < 15; i++) {
-+      move(2);
-+      await tester.pump(const Duration(milliseconds: 16));
-+    }
-+    end(0);
-+    move(1);
-+    end(0);
-+    await tester.pump(const Duration(milliseconds: 250));
-+    expect(events, ['three', 'scale', 'zoom', 'zoom', 'end', 'pan', 'move']);
-+  });
-+
-+  testWidgets('a resumed pinch cancels the previous reset', (tester) async {
-+    move(2);
-+    end(1);
-+    move(1);
-+    move(2);
-+    await tester.pump(const Duration(milliseconds: 300));
-+    move(2);
-+    end(0);
-+    await tester.pump(const Duration(milliseconds: 250));
-+    expect(events, ['scale', 'zoom', 'end', 'scale', 'zoom', 'zoom', 'end']);
-+  });
-+
-+  testWidgets('virtual button hold bypasses the release delay', (tester) async {
-+    isSpecialHoldDragActive = true;
-+    move(2);
-+    end(1);
-+    move(1);
-+    end(0);
-+    await tester.pump(const Duration(milliseconds: 250));
-+    expect(events, ['scale', 'zoom', 'end', 'pan', 'move']);
-+  });
-+
-+  testWidgets('Flutter pointer stream recovers after pinch and cancellation',
-+      (tester) async {
-+    await tester.pumpWidget(RawGestureDetector(
-+      behavior: HitTestBehavior.opaque,
-+      gestures: {
-+        CustomTouchGestureRecognizer:
-+            GestureRecognizerFactoryWithHandlers<CustomTouchGestureRecognizer>(
-+                () => CustomTouchGestureRecognizer(), (instance) {
-+          instance.onOneFingerPanStart = (_) => events.add('pan');
-+          instance.onTwoFingerScaleStart = (_) => events.add('scale');
-+          instance.onTwoFingerScaleEnd = (_) => events.add('end');
-+        }),
-+      },
-+    ));
-+    for (var cycle = 0; cycle < 50; cycle++) {
-+      events.clear();
-+      final a = await tester.startGesture(const Offset(100, 100));
-+      final b = await tester.startGesture(const Offset(200, 100));
-+      await b.moveBy(const Offset(70, 0));
-+      await b.moveBy(const Offset(10, 0));
-+      await b.up();
-+      for (int i = 0; i < 25; i++) {
-+        await a.moveBy(const Offset(3, 0));
-+        await tester.pump(const Duration(milliseconds: 12));
-+      }
-+      await a.cancel();
-+      final c = await tester.startGesture(const Offset(120, 120));
-+      await c.moveBy(const Offset(50, 0));
-+      await c.moveBy(const Offset(10, 0));
-+      await c.up();
-+      await tester.pump(const Duration(milliseconds: 250));
-+      expect(events, ['scale', 'end', 'pan', 'pan'], reason: 'cycle $cycle');
-+    }
++    expect(moves.where((k) => k == PointerDeviceKind.touch), hasLength(1));
 +  });
 +}
